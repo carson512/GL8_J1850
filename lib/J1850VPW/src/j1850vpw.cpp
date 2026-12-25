@@ -254,8 +254,7 @@ J1850VPW* J1850VPW::init(uint8_t rxPin, uint8_t txPin)
 {
     init(rxPin);
 
-    __txPin = Pin(txPin, PIN_MODE_OUTPUT);
-    __txPin.write(PASSIVE);
+    __txPin = Pin(txPin, PIN_MODE_OUTPUT, PASSIVE);
 
     //pinMode(BitBanger_LED_PIN, OUTPUT);
     //digitalWrite(BitBanger_LED_PIN, HIGH);
@@ -264,8 +263,7 @@ J1850VPW* J1850VPW::init(uint8_t rxPin, uint8_t txPin)
 
 J1850VPW* J1850VPW::initTx(uint8_t txPin)
 {
-    __txPin = Pin(txPin, PIN_MODE_OUTPUT);
-    __txPin.write(PASSIVE);
+    __txPin = Pin(txPin, PIN_MODE_OUTPUT, PASSIVE);
     return this;
 }
 
@@ -409,7 +407,7 @@ uint8_t J1850VPW::send(uint8_t* pData, uint8_t nbytes, int16_t timeoutMs /*= -1*
     {
         now = micros();
         unsigned long  start = now;
-        timeoutMs *= 1000; // convert to microseconds
+        const unsigned long timeoutUs = (unsigned long)timeoutMs * 1000UL; // convert to microseconds without int16_t overflow
         while (micros() - now < TX_EOF)
         {
             if (__rxPin.read() == ACTIVE)
@@ -417,7 +415,7 @@ uint8_t J1850VPW::send(uint8_t* pData, uint8_t nbytes, int16_t timeoutMs /*= -1*
                 now = micros();
             }
 
-            if (micros() - start > timeoutMs)
+            if (micros() - start > timeoutUs)
             {
                 result = J1850_ERR_BUS_IS_BUSY;
                 goto stop;
@@ -465,7 +463,8 @@ uint8_t J1850VPW::send(uint8_t* pData, uint8_t nbytes, int16_t timeoutMs /*= -1*
                 {
                     if (__rxPin.read() == ACTIVE)
                     {
-                        if (delay - (micros() - now) < RX_ARBITRATION_TOL) //Arbitration not lost
+                        const unsigned long elapsed = micros() - now;
+                        if (elapsed >= delay || (delay - elapsed) < RX_ARBITRATION_TOL) //Arbitration not lost
                         {
                             now = micros() - delay - 1; //resync to faster module
                         }
@@ -552,7 +551,7 @@ uint8_t J1850VPW::sendWithNoCRC(uint8_t* pData, uint8_t nbytes, int16_t timeoutM
     {
         now = micros();
         unsigned long  start = now;
-        timeoutMs *= 1000; // convert to microseconds
+        const unsigned long timeoutUs = (unsigned long)timeoutMs * 1000UL; // convert to microseconds without int16_t overflow
         while (micros() - now < TX_EOF)
         {
             if (__rxPin.read() == ACTIVE)
@@ -560,7 +559,7 @@ uint8_t J1850VPW::sendWithNoCRC(uint8_t* pData, uint8_t nbytes, int16_t timeoutM
                 now = micros();
             }
 
-            if (micros() - start > timeoutMs)
+            if (micros() - start > timeoutUs)
             {
                 result = J1850_ERR_BUS_IS_BUSY;
                 goto stop;
@@ -595,7 +594,8 @@ uint8_t J1850VPW::sendWithNoCRC(uint8_t* pData, uint8_t nbytes, int16_t timeoutM
                 {
                     if (__rxPin.read() == ACTIVE)
                     {
-                        if (delay - (micros() - now) < RX_ARBITRATION_TOL) //Arbitration not lost
+                        const unsigned long elapsed = micros() - now;
+                        if (elapsed >= delay || (delay - elapsed) < RX_ARBITRATION_TOL) //Arbitration not lost
                         {
                             now = micros() - delay - 1; //resync to faster module
                         }

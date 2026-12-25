@@ -39,7 +39,7 @@ Pin::Pin()
     this->_pin = -1;
 }
 
-Pin::Pin(uint8_t pin, PIN_MODES mode)
+Pin::Pin(uint8_t pin, PIN_MODES mode, uint8_t initialValue)
 {
     // Configure the pin based on the specified mode
 	if (mode == PIN_MODE_INPUT) {
@@ -47,8 +47,9 @@ Pin::Pin(uint8_t pin, PIN_MODES mode)
 	} else if (mode == PIN_MODE_INPUT_PULLUP) {
 		pinMode(pin, INPUT_PULLUP);
 	} else if (mode == PIN_MODE_OUTPUT) {
+		// 先写入初始电平再切为输出，避免初始化瞬间产生 ACTIVE 毛刺
+		digitalWrite(pin, initialValue);
 		pinMode(pin, OUTPUT);
-		digitalWrite(pin, LOW);  // Ensure it starts in a known state (LOW)
 	}
 
     this->_mode = mode;
