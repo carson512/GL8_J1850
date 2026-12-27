@@ -66,13 +66,15 @@ float fuelCounterRate = 0.0f;
 bool fuelCounterValid = false;
 uint16_t lastFuelCounter = 0;
 uint32_t lastFuelCounterTime = 0;
-static constexpr float FUEL_COUNTS_PER_LITER = 15000.0f; // provisional calibration
+static constexpr float FUEL_COUNTS_PER_LITER = 23560.0f; // calibrated vs real idle MAF=4.07g/s (2026-12-27)
 float calibratedFuelLph = 0.0f;
 float calibratedFuelPer100Km = 0.0f;
 bool calibratedFuelPer100KmValid = false;
 uint32_t lastPassiveSpeedTime = 0;
 
 bool enablePolling = false;
+bool autoPollTriggered = false;
+static constexpr uint32_t AUTO_POLL_DELAY_MS = 10000;
 float currentAvgFuel = 0.0;
 double totalFuelLiters = 0;
 double totalDistanceKm = 0;
@@ -759,6 +761,11 @@ void parseMessage(uint8_t *msg, uint8_t size) {
 }
 
 void setup() {
+    // 反相驱动硬件下，GPIO26=HIGH 才表示总线 PASSIVE(空闲)。
+    // 尽早先锁存 HIGH 再切输出，缩短上电初始化期间拉高占线的窗口。
+    digitalWrite(J1850_TX_PIN, HIGH);
+    pinMode(J1850_TX_PIN, OUTPUT);
+
     Serial.begin(115200);
     commandQueue = xQueueCreate(8, sizeof(QueuedCommand));
 
@@ -912,7 +919,19 @@ void loop() {
         dtcPhase = DtcPhase::Idle;
     }
 
-    // 2. 轮询基础数据 (通过网页开关控制)
+    // 2. 轮询基础数据 (支持上电 10 秒且检测到发动机运转/总线活跃后自动开启一次)
+    if (!autoPollTriggered && millis() >= AUTO_POLL_DELAY_MS &&
+        totalRxFrames >= 10 && currentRpm > 0) {
+        autoPollTriggered = true;
+        if (!enablePolling && dtcPhase == DtcPhase::Idle && !pid00TestPending) {
+            enablePolling = true;
+            pollPending = false;
+            lastPollTime = 0;
+            flashLogger.appendState(1, 1);
+            sendLog("Auto polling enabled (10s after boot, engine running)");
+            sendPollStatus();
+        }
+    }
     if (pid00TestPending && millis() - pid00TestSince >= PID00_TEST_TIMEOUT_MS) {
         pid00TestPending = false;
         sendLog("PID 00 TEST TIMEOUT: TX completed, no valid Mode 41 PID 00 response");
