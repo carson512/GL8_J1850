@@ -137,6 +137,9 @@ bool pid00TestPending = false;
 uint8_t diagPidExpected = 0x00;
 uint32_t pid00TestSince = 0;
 uint32_t diagPauseUntil = 0;
+uint32_t tech2PauseUntil = 0;
+bool tech2PausedLogged = false;
+static constexpr uint32_t TECH2_SILENCE_MS = 30000;
 static constexpr uint32_t PID00_TEST_TIMEOUT_MS = 1200;
 
 String decodeGmDtc(const char* moduleName, uint8_t hi, uint8_t lo, uint8_t status) {
@@ -709,6 +712,22 @@ void parseMessage(uint8_t *msg, uint8_t size) {
 
     totalRxFrames++;
     flashLogger.appendFrame(msg, size);
+
+    // 检测到外部诊断仪(Tech2 / 扫描仪)在总线上活动时自动静默 30s，避免冲突并完整抓包。
+    // 我们自己发送时库会屏蔽 RX 回读，因此接收到的 0xF0..0xF7 源地址帧来自外部设备。
+    const bool fromExternalTester =
+        (size >= 4) &&
+        ((msg[2] >= 0xF0 && msg[2] <= 0xF7) ||
+         (msg[1] == 0x6A && (msg[0] & 0x04) == 0));
+    if (fromExternalTester) {
+        tech2PauseUntil = millis() + TECH2_SILENCE_MS;
+        if (pollPending) pollPending = false;
+        if (!tech2PausedLogged) {
+            tech2PausedLogged = true;
+            flashLogger.appendState(1, 0);
+            sendLog("External Tech2 detected; polling auto-paused 30s (passive capture)");
+        }
+    }
     const uint32_t nowMs = millis();
     if (nowMs - lastRawLogTime >= RAW_LOG_INTERVAL_MS) {
         String rawLog = "RX: " + hexToString(msg, size);
@@ -1032,8 +1051,13 @@ void loop() {
         pid00TestPending = false;
         sendLog("PID 0x" + String(diagPidExpected, HEX) + " TEST TIMEOUT: no valid Mode 41 response");
     }
+    if (tech2PausedLogged && (int32_t)(millis() - tech2PauseUntil) >= 0) {
+        tech2PausedLogged = false;
+        sendLog("Tech2 idle 30s; polling auto-resumed");
+    }
     if (enablePolling && dtcPhase == DtcPhase::Idle && !pid00TestPending &&
-        (int32_t)(millis() - diagPauseUntil) >= 0) {
+        (int32_t)(millis() - diagPauseUntil) >= 0 &&
+        (int32_t)(millis() - tech2PauseUntil) >= 0) {
         const uint32_t now = millis();
         if (pollPending && now - pendingPollSince >= POLL_TIMEOUT_MS) {
             pollPending = false;
