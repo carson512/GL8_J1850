@@ -267,7 +267,7 @@ const char index_html[] PROGMEM = R"rawliteral(
             <button onclick="sendCommand('read_dtc')" style="background: #008CBA; border-color: #008CBA;">读取车辆故障码</button>
             <button disabled title="读取链路验证成功后再启用" style="background:#555; border-color:#666; cursor:not-allowed;">清除故障码（暂禁用）</button>
         </div>
-        <div style="color:#aaa; font-size:12px; margin-top:8px;">先关闭主动轮询；仅发送一次，结果见下方日志。ACC 无响应时可在 ON 档复测。</div>
+        <div style="color:#aaa; font-size:12px; margin-top:8px;">诊断时会自动暂停轮询，结束后自动恢复；结果见下方日志。ACC 无响应时可在 ON 档复测。</div>
         <div class="dtc-box" id="dtc-display">等待读取...</div>
     </div>
 

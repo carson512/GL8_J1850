@@ -119,6 +119,7 @@ bool dtcObdResponseSeen = false;
 bool dtcEnhancedResponseSeen = false;
 bool pid00TestPending = false;
 uint32_t pid00TestSince = 0;
+uint32_t diagPauseUntil = 0;
 static constexpr uint32_t PID00_TEST_TIMEOUT_MS = 1200;
 
 String hexToString(uint8_t *buf, uint8_t size);
@@ -394,27 +395,37 @@ void handleCommand(String action) {
         if (dtcPhase != DtcPhase::Idle || pid00TestPending) {
             sendLog("DTC request blocked: another diagnostic is in progress");
         } else {
+            if (pollPending) pollPending = false;
             dtcObdResponseSeen = false;
             dtcEnhancedResponseSeen = false;
             dtcPhase = DtcPhase::SendObd03;
-            sendLog("DTC sequence queued: OBD Mode 03, then GM Mode 19");
+            sendLog("DTC sequence queued (auto-pausing polling): OBD Mode 03, then GM Mode 19");
         }
     } else if (action == "clear_dtc") {
         sendLog("BLOCKED: 请先验证读取链路，再启用不可逆的故障码清除操作");
     } else if (action == "request_vin") {
-        // 请求车辆 VIN 码 (Mode 09)
-        uint8_t req[] = {0x68, 0x6A, 0xF1, 0x09, 0x02};
-        sendJ1850(req, sizeof(req), "请求 VIN");
-    } else if (action == "test_pid00") {
-        if (enablePolling || dtcPhase != DtcPhase::Idle || pid00TestPending) {
-            sendLog("PID 00 TEST BLOCKED: 请先关闭轮询并等待其他诊断结束");
+        if (dtcPhase != DtcPhase::Idle || pid00TestPending) {
+            sendLog("VIN request blocked: another diagnostic is in progress");
         } else {
+            if (pollPending) pollPending = false;
+            diagPauseUntil = millis() + 1000;
+            // 请求车辆 VIN 码 (Mode 09)，期间自动暂停轮询 1s 避免撞帧
+            uint8_t req[] = {0x68, 0x6A, 0xF1, 0x09, 0x02};
+            sendJ1850(req, sizeof(req), "请求 VIN");
+        }
+    } else if (action == "test_pid00") {
+        if (dtcPhase != DtcPhase::Idle || pid00TestPending) {
+            sendLog("PID 00 TEST BLOCKED: 请等待其他诊断结束");
+        } else {
+            if (pollPending) pollPending = false;
             uint8_t req[] = {0x68, 0x6A, 0xF1, 0x01, 0x00};
             const uint8_t result = sendJ1850(req, sizeof(req), "Single PID 00");
             if (result == J1850_OK) {
                 pid00TestPending = true;
                 pid00TestSince = millis();
-                sendLog("PID 00 TEST TX OK; waiting for Mode 41 PID 00 response");
+                sendLog(enablePolling
+                    ? "PID 00 TEST TX OK (polling auto-paused); waiting for Mode 41 PID 00"
+                    : "PID 00 TEST TX OK; waiting for Mode 41 PID 00 response");
             } else {
                 sendLog("PID 00 TEST TX FAILED error 0x" + String(result, HEX));
             }
@@ -941,7 +952,8 @@ void loop() {
         pid00TestPending = false;
         sendLog("PID 00 TEST TIMEOUT: TX completed, no valid Mode 41 PID 00 response");
     }
-    if (enablePolling && dtcPhase == DtcPhase::Idle && !pid00TestPending) {
+    if (enablePolling && dtcPhase == DtcPhase::Idle && !pid00TestPending &&
+        (int32_t)(millis() - diagPauseUntil) >= 0) {
         const uint32_t now = millis();
         if (pollPending && now - pendingPollSince >= POLL_TIMEOUT_MS) {
             pollPending = false;
@@ -961,9 +973,12 @@ void loop() {
                 case 4: req[4] = 0x04; description = "Poll Load"; break;
                 case 5: req[4] = 0x11; description = "Poll Throttle"; break;
                 case 6: req[4] = 0x0F; description = "Poll IAT"; break;
-                case 7: req[4] = 0x06; description = "Poll STFT"; break;
-                case 8: req[4] = 0x07; description = "Poll LTFT"; break;
+                case 7: req[4] = 0x06; description = "Poll STFT B1"; break;
+                case 8: req[4] = 0x07; description = "Poll LTFT B1"; break;
                 case 9: req[4] = 0x14; description = "Poll O2"; break;
+                case 10: req[4] = 0x03; description = "Poll FuelSysStatus"; break;
+                case 11: req[4] = 0x08; description = "Poll STFT B2"; break;
+                case 12: req[4] = 0x09; description = "Poll LTFT B2"; break;
             }
 
             pendingPollPid = req[4];
@@ -978,7 +993,7 @@ void loop() {
             } else {
                 pollTxFailures++;
             }
-            pollStep = (pollStep + 1) % 10;
+            pollStep = (pollStep + 1) % 13;
             sendPollStatus();
         }
     }
