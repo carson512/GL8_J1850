@@ -258,6 +258,18 @@ const char index_html[] PROGMEM = R"rawliteral(
                 <div class="gauge-value" id="val-fuel-sys" style="font-size:18px;">--</div>
                 <div class="gauge-unit">PID 03</div>
             </div>
+            <div class="gauge-card" style="border-color:#8a6d1d;">
+                <div class="gauge-label">本次行程估算里程</div>
+                <div class="gauge-value" id="val-trip-km">0.00</div>
+                <div class="gauge-unit">km</div>
+            </div>
+        </div>
+        <div style="margin-top:12px; background:#181818; border:1px solid #333; border-radius:6px; padding:8px;">
+            <div style="display:flex; justify-content:space-between; font-size:12px; color:#aaa; margin-bottom:4px;">
+                <span>燃油修正趋势 (±25%)</span>
+                <span><span style="color:#4fc3f7;">■ STFT</span> &nbsp; <span style="color:#FFC107;">■ LTFT</span></span>
+            </div>
+            <canvas id="trim-chart" width="340" height="90" style="width:100%; height:90px; display:block;"></canvas>
         </div>
         <div class="status-grid" style="opacity: 0.7;">
             <div class="status-card"><span class="status-indicator" id="st-door-fl"></span>左前门</div>
@@ -279,7 +291,8 @@ const char index_html[] PROGMEM = R"rawliteral(
         <h2>OBD / 专检故障码诊断</h2>
         <div class="btn-grid">
             <button onclick="sendCommand('test_pid00')" style="background: #008CBA; border-color: #008CBA;">单次 PID 00 通信测试</button>
-            <button onclick="sendCommand('read_dtc')" style="background: #008CBA; border-color: #008CBA;">读取车辆故障码</button>
+            <button onclick="sendCommand('test_pid20')" style="background: #008CBA; border-color: #008CBA;">单次 PID 20 支持探测</button>
+            <button onclick="sendCommand('read_dtc')" style="background: #008CBA; border-color: #008CBA;">读取全车故障码</button>
             <button disabled title="读取链路验证成功后再启用" style="background:#555; border-color:#666; cursor:not-allowed;">清除故障码（暂禁用）</button>
         </div>
         <div style="color:#aaa; font-size:12px; margin-top:8px;">诊断时会自动暂停轮询，结束后自动恢复；结果见下方日志。ACC 无响应时可在 ON 档复测。</div>
@@ -371,6 +384,12 @@ const char index_html[] PROGMEM = R"rawliteral(
                         if (obj.fuel_trip_liters !== undefined) {
                             document.getElementById('val-fuel-trip-liters').innerText = Number(obj.fuel_trip_liters).toFixed(3);
                         }
+                        if (obj.trip_km !== undefined) {
+                            document.getElementById('val-trip-km').innerText = Number(obj.trip_km).toFixed(2);
+                        }
+                        if (obj.stft !== undefined || obj.ltft !== undefined) {
+                            pushTrimPoint(Number(obj.stft || 0), Number(obj.ltft || 0));
+                        }
                         
                         const updateIndicator = (id, isOpen, colorClass) => {
                             if (isOpen !== undefined) {
@@ -429,6 +448,43 @@ const char index_html[] PROGMEM = R"rawliteral(
             };
         }
         
+        var trimHistory = [];
+        function pushTrimPoint(stft, ltft) {
+            if (!isFinite(stft)) stft = 0;
+            if (!isFinite(ltft)) ltft = 0;
+            trimHistory.push([stft, ltft]);
+            if (trimHistory.length > 60) trimHistory.shift();
+            var canvas = document.getElementById('trim-chart');
+            if (!canvas || !canvas.getContext) return;
+            var ctx = canvas.getContext('2d');
+            var w = canvas.width, h = canvas.height;
+            ctx.clearRect(0, 0, w, h);
+            var mid = h / 2;
+            ctx.strokeStyle = '#444';
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.moveTo(0, mid);
+            ctx.lineTo(w, mid);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            var drawLine = function(idx, color) {
+                if (trimHistory.length < 2) return;
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                for (var i = 0; i < trimHistory.length; i++) {
+                    var x = i * (w / 59);
+                    var v = Math.max(-25, Math.min(25, trimHistory[i][idx]));
+                    var y = mid - (v / 25) * (mid - 4);
+                    if (i === 0) ctx.moveTo(x, y);
+                    else ctx.lineTo(x, y);
+                }
+                ctx.stroke();
+            };
+            drawLine(1, '#FFC107');
+            drawLine(0, '#4fc3f7');
+        }
+
         function sendCommand(cmd) {
             if (websocket && websocket.readyState === WebSocket.OPEN) {
                 if (cmd === 'clear_dtc') {

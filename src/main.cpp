@@ -116,14 +116,51 @@ static constexpr uint32_t J1850_BUS_IDLE_TIMEOUT_MS = 50;
 enum class DtcPhase : uint8_t {
     Idle, SendObd03, WaitObd43, SendGmMode19, WaitGmMode59
 };
+struct DtcTarget { uint8_t addr; const char* name; };
+static const DtcTarget DTC_TARGETS[] = {
+    {0x10, "PCM"},
+    {0x28, "ABS"},
+    {0x40, "BCM"},
+    {0x58, "SDM"},
+    {0x60, "IPC"},
+};
+static constexpr uint8_t DTC_TARGET_COUNT = sizeof(DTC_TARGETS) / sizeof(DTC_TARGETS[0]);
+static constexpr uint8_t MAX_DTC_RESULTS = 16;
 DtcPhase dtcPhase = DtcPhase::Idle;
 uint32_t dtcPhaseSince = 0;
+uint8_t dtcTargetIdx = 0;
 bool dtcObdResponseSeen = false;
 bool dtcEnhancedResponseSeen = false;
+String dtcResults[MAX_DTC_RESULTS];
+uint8_t dtcResultCount = 0;
 bool pid00TestPending = false;
+uint8_t diagPidExpected = 0x00;
 uint32_t pid00TestSince = 0;
 uint32_t diagPauseUntil = 0;
 static constexpr uint32_t PID00_TEST_TIMEOUT_MS = 1200;
+
+String decodeGmDtc(const char* moduleName, uint8_t hi, uint8_t lo, uint8_t status) {
+    static const char prefixes[] = "PCBU";
+    char buf[40];
+    snprintf(buf, sizeof(buf), "%s %c%u%X%X%X (0x%02X)",
+             moduleName,
+             prefixes[(hi >> 6) & 0x03],
+             (unsigned)((hi >> 4) & 0x03),
+             (unsigned)(hi & 0x0F),
+             (unsigned)((lo >> 4) & 0x0F),
+             (unsigned)(lo & 0x0F),
+             (unsigned)status);
+    return String(buf);
+}
+
+void recordDtcResult(const String& entry) {
+    for (uint8_t i = 0; i < dtcResultCount; i++) {
+        if (dtcResults[i] == entry) return;
+    }
+    if (dtcResultCount < MAX_DTC_RESULTS) {
+        dtcResults[dtcResultCount++] = entry;
+    }
+}
 
 String hexToString(uint8_t *buf, uint8_t size);
 void sendLog(String msg);
@@ -232,6 +269,7 @@ void notifyClients() {
     json += "\"fuel_per_100km\":" + String(calibratedFuelPer100Km, 1) + ",";
     json += "\"fuel_per_100km_valid\":" + String(calibratedFuelPer100KmValid ? "true" : "false") + ",";
     json += "\"fuel_trip_liters\":" + String(fuelTripCounts / FUEL_COUNTS_PER_LITER, 3) + ",";
+    json += "\"trip_km\":" + String(totalDistanceKm, 2) + ",";
     json += "\"fuel_counts_per_liter\":" + String(FUEL_COUNTS_PER_LITER, 0) + ",";
     json += "\"fuel_counter_valid\":" + String(fuelCounterValid ? "true" : "false") + ",";
     json += "\"door_fl\":" + String(door_fl ? "true" : "false") + ",";
@@ -404,8 +442,10 @@ void handleCommand(String action) {
             if (pollPending) pollPending = false;
             dtcObdResponseSeen = false;
             dtcEnhancedResponseSeen = false;
+            dtcTargetIdx = 0;
+            dtcResultCount = 0;
             dtcPhase = DtcPhase::SendObd03;
-            sendLog("DTC sequence queued (auto-pausing polling): OBD Mode 03, then GM Mode 19");
+            sendLog("DTC scan queued (auto-pausing polling): OBD 03 + GM Mode 19 (PCM/ABS/BCM/SDM/IPC)");
         }
     } else if (action == "clear_dtc") {
         sendLog("BLOCKED: 请先验证读取链路，再启用不可逆的故障码清除操作");
@@ -419,21 +459,23 @@ void handleCommand(String action) {
             uint8_t req[] = {0x68, 0x6A, 0xF1, 0x09, 0x02};
             sendJ1850(req, sizeof(req), "请求 VIN");
         }
-    } else if (action == "test_pid00") {
+    } else if (action == "test_pid00" || action == "test_pid20") {
         if (dtcPhase != DtcPhase::Idle || pid00TestPending) {
-            sendLog("PID 00 TEST BLOCKED: 请等待其他诊断结束");
+            sendLog("PID probe blocked: 请等待其他诊断结束");
         } else {
             if (pollPending) pollPending = false;
-            uint8_t req[] = {0x68, 0x6A, 0xF1, 0x01, 0x00};
-            const uint8_t result = sendJ1850(req, sizeof(req), "Single PID 00");
+            const uint8_t targetPid = (action == "test_pid20") ? 0x20 : 0x00;
+            uint8_t req[] = {0x68, 0x6A, 0xF1, 0x01, targetPid};
+            String label = targetPid == 0x20 ? "Single PID 20" : "Single PID 00";
+            const uint8_t result = sendJ1850(req, sizeof(req), label);
             if (result == J1850_OK) {
                 pid00TestPending = true;
+                diagPidExpected = targetPid;
                 pid00TestSince = millis();
-                sendLog(enablePolling
-                    ? "PID 00 TEST TX OK (polling auto-paused); waiting for Mode 41 PID 00"
-                    : "PID 00 TEST TX OK; waiting for Mode 41 PID 00 response");
+                sendLog(label + " TX OK" + String(enablePolling ? " (polling auto-paused)" : "") +
+                        "; waiting for Mode 41 response");
             } else {
-                sendLog("PID 00 TEST TX FAILED error 0x" + String(result, HEX));
+                sendLog(label + " TX FAILED error 0x" + String(result, HEX));
             }
         }
     } else if (action == "enable_poll") {
@@ -686,9 +728,9 @@ void parseMessage(uint8_t *msg, uint8_t size) {
     // ==========================================
     if (size >= 6 && msg[3] == 0x41) { 
         uint8_t pid = msg[4];
-        if (pid00TestPending && pid == 0x00 && msg[1] == 0xF1) {
+        if (pid00TestPending && pid == diagPidExpected && msg[1] == 0xF1) {
             pid00TestPending = false;
-            sendLog("PID 00 TEST RESPONSE: " + hexToString(msg, size));
+            sendLog("PID " + String(pid, HEX) + " TEST RESPONSE: " + hexToString(msg, size));
         }
         if (pollPending && pid == pendingPollPid) {
             const uint32_t latency = uint32_t(millis() - pendingPollSince);
@@ -749,11 +791,23 @@ void parseMessage(uint8_t *msg, uint8_t size) {
         sendLog("!!! 收到标准 OBD 故障码响应，数据需要根据报文拼接");
     }
     // GM Class 2 Mode 19 enhanced DTC response is Mode 59 (may send multiple frames).
-    if (size >= 4 && msg[3] == 0x59) {
+    if (size >= 8 && msg[1] == 0xF1 && msg[3] == 0x59) {
         dtcEnhancedResponseSeen = true;
-        sendLog("收到 GM Mode 59 增强故障码响应: " + hexToString(msg, size));
+        const uint8_t srcAddr = msg[2];
+        const char* modName = "MOD";
+        for (uint8_t i = 0; i < DTC_TARGET_COUNT; i++) {
+            if (DTC_TARGETS[i].addr == srcAddr) { modName = DTC_TARGETS[i].name; break; }
+        }
+        const uint8_t hi = msg[4], lo = msg[5], st = msg[6];
+        if (hi == 0x00 && lo == 0x00) {
+            sendLog(String(modName) + " Mode 59: 列表结束");
+        } else {
+            String decoded = decodeGmDtc(modName, hi, lo, st);
+            recordDtcResult(decoded);
+            sendLog("DTC: " + decoded);
+        }
     }
-    if (size >= 5 && msg[3] == 0x7F && msg[4] == 0x19) {
+    if (size >= 5 && msg[1] == 0xF1 && msg[3] == 0x7F && msg[4] == 0x19) {
         dtcEnhancedResponseSeen = true;
         sendLog("GM Mode 19 否定响应: " + hexToString(msg, size));
     }
@@ -933,21 +987,32 @@ void loop() {
                                    : "OBD Mode 03: no vehicle response");
         dtcPhase = DtcPhase::SendGmMode19;
     } else if (dtcPhase == DtcPhase::SendGmMode19) {
-        // GM Class 2 Mode $19: StatusMask 0xC2 = Current/History DTCs, Group 0xFF 0x00 = All.
-        uint8_t request[] = {0x6C, 0x10, 0xF1, 0x19, 0xC2, 0xFF, 0x00};
-        const uint8_t result = sendJ1850(request, sizeof(request), "GM Mode 19 DTC");
-        if (result == J1850_OK) {
-            dtcPhase = DtcPhase::WaitGmMode59;
-            dtcPhaseSince = millis();
-        } else {
-            sendLog("GM Mode 19 TX failed");
+        if (dtcTargetIdx >= DTC_TARGET_COUNT) {
+            sendDtcResult(dtcResults, dtcResultCount);
+            sendLog("Multi-module Mode 19 scan done, total DTCs: " + String(dtcResultCount));
             dtcPhase = DtcPhase::Idle;
+        } else {
+            const DtcTarget& target = DTC_TARGETS[dtcTargetIdx];
+            dtcEnhancedResponseSeen = false;
+            // GM Class 2 Mode $19: StatusMask 0xC2 = Current/History DTCs, Group 0xFF 0x00 = All.
+            uint8_t request[] = {0x6C, target.addr, 0xF1, 0x19, 0xC2, 0xFF, 0x00};
+            String desc = String("Mode 19 ") + target.name;
+            const uint8_t result = sendJ1850(request, sizeof(request), desc);
+            if (result == J1850_OK) {
+                dtcPhase = DtcPhase::WaitGmMode59;
+                dtcPhaseSince = millis();
+            } else {
+                sendLog(desc + " TX failed, skipping");
+                dtcTargetIdx++;
+            }
         }
     } else if (dtcPhase == DtcPhase::WaitGmMode59 &&
                diagNow - dtcPhaseSince >= DIAG_TIMEOUT_MS) {
-        sendLog(dtcEnhancedResponseSeen ? "GM Mode 19 query completed"
-                                        : "GM Mode 19: no vehicle response");
-        dtcPhase = DtcPhase::Idle;
+        const char* modName = (dtcTargetIdx < DTC_TARGET_COUNT) ? DTC_TARGETS[dtcTargetIdx].name : "MOD";
+        sendLog(dtcEnhancedResponseSeen ? String(modName) + " Mode 19 completed"
+                                        : String(modName) + " Mode 19: no response");
+        dtcTargetIdx++;
+        dtcPhase = DtcPhase::SendGmMode19;
     }
 
     // 2. 轮询基础数据 (支持上电 10 秒且检测到发动机运转/总线活跃后自动开启一次)
@@ -965,7 +1030,7 @@ void loop() {
     }
     if (pid00TestPending && millis() - pid00TestSince >= PID00_TEST_TIMEOUT_MS) {
         pid00TestPending = false;
-        sendLog("PID 00 TEST TIMEOUT: TX completed, no valid Mode 41 PID 00 response");
+        sendLog("PID 0x" + String(diagPidExpected, HEX) + " TEST TIMEOUT: no valid Mode 41 response");
     }
     if (enablePolling && dtcPhase == DtcPhase::Idle && !pid00TestPending &&
         (int32_t)(millis() - diagPauseUntil) >= 0) {
