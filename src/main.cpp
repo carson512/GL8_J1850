@@ -111,7 +111,7 @@ static constexpr uint32_t DIAG_TIMEOUT_MS = 1200;
 static constexpr uint32_t J1850_BUS_IDLE_TIMEOUT_MS = 50;
 
 enum class DtcPhase : uint8_t {
-    Idle, SendObd03, WaitObd43, SendJ2190Mode13, WaitJ2190Mode53
+    Idle, SendObd03, WaitObd43, SendGmMode19, WaitGmMode59
 };
 DtcPhase dtcPhase = DtcPhase::Idle;
 uint32_t dtcPhaseSince = 0;
@@ -397,7 +397,7 @@ void handleCommand(String action) {
             dtcObdResponseSeen = false;
             dtcEnhancedResponseSeen = false;
             dtcPhase = DtcPhase::SendObd03;
-            sendLog("DTC sequence queued: OBD Mode 03, then J2190 Mode 13");
+            sendLog("DTC sequence queued: OBD Mode 03, then GM Mode 19");
         }
     } else if (action == "clear_dtc") {
         sendLog("BLOCKED: 请先验证读取链路，再启用不可逆的故障码清除操作");
@@ -722,10 +722,14 @@ void parseMessage(uint8_t *msg, uint8_t size) {
         dtcObdResponseSeen = true;
         sendLog("!!! 收到标准 OBD 故障码响应，数据需要根据报文拼接");
     }
-    // SAE J2190 Mode 13 enhanced DTC response is Mode 53.
-    if (size >= 4 && msg[3] == 0x53) {
+    // GM Class 2 Mode 19 enhanced DTC response is Mode 59 (may send multiple frames).
+    if (size >= 4 && msg[3] == 0x59) {
         dtcEnhancedResponseSeen = true;
-        sendLog("收到 J2190 Mode 53 增强故障码响应: " + hexToString(msg, size));
+        sendLog("收到 GM Mode 59 增强故障码响应: " + hexToString(msg, size));
+    }
+    if (size >= 5 && msg[3] == 0x7F && msg[4] == 0x19) {
+        dtcEnhancedResponseSeen = true;
+        sendLog("GM Mode 19 否定响应: " + hexToString(msg, size));
     }
 
     // ==========================================
@@ -894,28 +898,29 @@ void loop() {
             dtcPhase = DtcPhase::WaitObd43;
             dtcPhaseSince = millis();
         } else {
-            sendLog("OBD Mode 03 TX failed; continuing with J2190 Mode 13");
-            dtcPhase = DtcPhase::SendJ2190Mode13;
+            sendLog("OBD Mode 03 TX failed; continuing with GM Mode 19");
+            dtcPhase = DtcPhase::SendGmMode19;
         }
     } else if (dtcPhase == DtcPhase::WaitObd43 &&
                (dtcObdResponseSeen || diagNow - dtcPhaseSince >= DIAG_TIMEOUT_MS)) {
         sendLog(dtcObdResponseSeen ? "OBD Mode 43 response received"
                                    : "OBD Mode 03: no vehicle response");
-        dtcPhase = DtcPhase::SendJ2190Mode13;
-    } else if (dtcPhase == DtcPhase::SendJ2190Mode13) {
-        uint8_t request[] = {0x6C, 0x10, 0xF1, 0x13, 0xFF, 0x00};
-        const uint8_t result = sendJ1850(request, sizeof(request), "J2190 Mode 13 DTC");
+        dtcPhase = DtcPhase::SendGmMode19;
+    } else if (dtcPhase == DtcPhase::SendGmMode19) {
+        // GM Class 2 Mode $19: StatusMask 0xC2 = Current/History DTCs, Group 0xFF 0x00 = All.
+        uint8_t request[] = {0x6C, 0x10, 0xF1, 0x19, 0xC2, 0xFF, 0x00};
+        const uint8_t result = sendJ1850(request, sizeof(request), "GM Mode 19 DTC");
         if (result == J1850_OK) {
-            dtcPhase = DtcPhase::WaitJ2190Mode53;
+            dtcPhase = DtcPhase::WaitGmMode59;
             dtcPhaseSince = millis();
         } else {
-            sendLog("J2190 Mode 13 TX failed");
+            sendLog("GM Mode 19 TX failed");
             dtcPhase = DtcPhase::Idle;
         }
-    } else if (dtcPhase == DtcPhase::WaitJ2190Mode53 &&
-               (dtcEnhancedResponseSeen || diagNow - dtcPhaseSince >= DIAG_TIMEOUT_MS)) {
-        sendLog(dtcEnhancedResponseSeen ? "J2190 Mode 53 response received"
-                                        : "J2190 Mode 13: no vehicle response");
+    } else if (dtcPhase == DtcPhase::WaitGmMode59 &&
+               diagNow - dtcPhaseSince >= DIAG_TIMEOUT_MS) {
+        sendLog(dtcEnhancedResponseSeen ? "GM Mode 19 query completed"
+                                        : "GM Mode 19: no vehicle response");
         dtcPhase = DtcPhase::Idle;
     }
 

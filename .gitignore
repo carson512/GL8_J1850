@@ -2,6 +2,7 @@
 .vscode/
 __pycache__/
 *.bin
+!release/*.bin
 *.zip
 *.log
 *logs/
