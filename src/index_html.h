@@ -241,7 +241,22 @@ const char index_html[] PROGMEM = R"rawliteral(
             <div class="gauge-card" style="border-color:#8a6d1d;">
                 <div class="gauge-label">本次行程估算耗油</div>
                 <div class="gauge-value" id="val-fuel-trip-liters">0.000</div>
-                <div class="gauge-unit">L｜15000 counts/L</div>
+                <div class="gauge-unit">L｜23560 counts/L</div>
+            </div>
+            <div class="gauge-card">
+                <div class="gauge-label">进气压力 MAP</div>
+                <div class="gauge-value" id="val-map">--</div>
+                <div class="gauge-unit">kPa (PID 0B)</div>
+            </div>
+            <div class="gauge-card">
+                <div class="gauge-label">点火提前角</div>
+                <div class="gauge-value" id="val-timing">--</div>
+                <div class="gauge-unit">° (PID 0E)</div>
+            </div>
+            <div class="gauge-card">
+                <div class="gauge-label">燃油闭环状态</div>
+                <div class="gauge-value" id="val-fuel-sys" style="font-size:18px;">--</div>
+                <div class="gauge-unit">PID 03</div>
             </div>
         </div>
         <div class="status-grid" style="opacity: 0.7;">
@@ -335,6 +350,12 @@ const char index_html[] PROGMEM = R"rawliteral(
                         if (obj.stft !== undefined) document.getElementById('val-stft').innerText = obj.stft;
                         if (obj.ltft !== undefined) document.getElementById('val-ltft').innerText = obj.ltft;
                         if (obj.o2 !== undefined) document.getElementById('val-o2').innerText = obj.o2;
+                        if (obj.map !== undefined) document.getElementById('val-map').innerText = obj.map;
+                        if (obj.timing !== undefined) document.getElementById('val-timing').innerText = obj.timing;
+                        if (obj.fuel_sys !== undefined) {
+                            const fsMap = {0:'--', 1:'开环(冷)', 2:'闭环', 4:'断油/开环', 8:'故障开环', 16:'闭环(故障)'};
+                            document.getElementById('val-fuel-sys').innerText = fsMap[obj.fuel_sys] || ('0x' + obj.fuel_sys.toString(16));
+                        }
                         
                         if (obj.gear !== undefined) document.getElementById('val-gear').innerText = obj.gear;
                         if (obj.bat_valid) document.getElementById('val-bat').innerText = Number(obj.bat).toFixed(1);

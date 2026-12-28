@@ -86,6 +86,9 @@ int currentIat = 0;
 float currentStft = 0.0;
 float currentLtft = 0.0;
 float currentO2 = 0.0;
+int currentMap = 0;          // kPa (PID 0x0B)
+float currentTiming = 0.0f;  // deg (PID 0x0E)
+uint8_t currentFuelSys = 0;  // Fuel system status (PID 0x03)
 
 bool door_fl = false, door_fr = false, door_rl = false, door_rr = false;
 bool trunk = false, key_in = false;
@@ -214,6 +217,9 @@ void notifyClients() {
     json += "\"stft\":" + String(currentStft, 1) + ",";
     json += "\"ltft\":" + String(currentLtft, 1) + ",";
     json += "\"o2\":" + String(currentO2, 2) + ",";
+    json += "\"map\":" + String(currentMap) + ",";
+    json += "\"timing\":" + String(currentTiming, 1) + ",";
+    json += "\"fuel_sys\":" + String(currentFuelSys) + ",";
     json += "\"gear\":\"" + currentGear + "\",";
     json += "\"bat\":" + String(currentBat) + ",";
     json += "\"bat_valid\":" + String(currentBatValid ? "true" : "false") + ",";
@@ -722,6 +728,15 @@ void parseMessage(uint8_t *msg, uint8_t size) {
         } else if (pid == 0x14 && size >= 6) { // O2 Bank 1 Sensor 1
             currentO2 = msg[5] / 200.0;
             updated = true;
+        } else if (pid == 0x0B && size >= 6) { // MAP (kPa)
+            currentMap = msg[5];
+            updated = true;
+        } else if (pid == 0x0E && size >= 6) { // Timing advance (deg)
+            currentTiming = msg[5] / 2.0f - 64.0f;
+            updated = true;
+        } else if (pid == 0x03 && size >= 6) { // Fuel system status
+            currentFuelSys = msg[5];
+            updated = true;
         }
     }
 
@@ -977,8 +992,8 @@ void loop() {
                 case 8: req[4] = 0x07; description = "Poll LTFT B1"; break;
                 case 9: req[4] = 0x14; description = "Poll O2"; break;
                 case 10: req[4] = 0x03; description = "Poll FuelSysStatus"; break;
-                case 11: req[4] = 0x08; description = "Poll STFT B2"; break;
-                case 12: req[4] = 0x09; description = "Poll LTFT B2"; break;
+                case 11: req[4] = 0x0B; description = "Poll MAP"; break;
+                case 12: req[4] = 0x0E; description = "Poll Timing"; break;
             }
 
             pendingPollPid = req[4];
