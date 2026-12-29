@@ -123,7 +123,30 @@ static const DtcTarget DTC_TARGETS[] = {
     {0x40, "BCM"},
     {0x58, "SDM"},
     {0x60, "IPC"},
+    {0xC0, "NODE_C0"},
 };
+struct ProbeCmd { uint8_t len; uint8_t data[7]; const char* label; };
+static const ProbeCmd READONLY_PROBES[] = {
+    {6, {0x68, 0x6A, 0xF1, 0x02, 0x00, 0x00, 0},    "OBD Mode 02 FreezeFrame"},
+    {6, {0x68, 0x6A, 0xF1, 0x05, 0x01, 0x00, 0},    "OBD Mode 05 O2Mon"},
+    {5, {0x68, 0x6A, 0xF1, 0x06, 0x00, 0,    0},    "OBD Mode 06 OnBoard"},
+    {7, {0x6C, 0x80, 0xF1, 0x19, 0xC2, 0xFF, 0x00}, "Mode 19 0x80"},
+    {7, {0x6C, 0x98, 0xF1, 0x19, 0xC2, 0xFF, 0x00}, "Mode 19 0x98"},
+    {7, {0x6C, 0xA0, 0xF1, 0x19, 0xC2, 0xFF, 0x00}, "Mode 19 0xA0"},
+    {7, {0x6C, 0xC0, 0xF1, 0x19, 0xC2, 0xFF, 0x00}, "Mode 19 0xC0"},
+    {7, {0x6C, 0xF0, 0xF1, 0x19, 0xC2, 0xFF, 0x00}, "Mode 19 0xF0"},
+    {5, {0x6C, 0x10, 0xF1, 0x1A, 0x90, 0,    0},    "Mode 1A 90 PCM"},
+    {5, {0x6C, 0x10, 0xF1, 0x1A, 0xC1, 0,    0},    "Mode 1A C1 PCM"},
+    {5, {0x6C, 0x28, 0xF1, 0x1A, 0xC1, 0,    0},    "Mode 1A C1 ABS"},
+    {5, {0x6C, 0x60, 0xF1, 0x1A, 0xC1, 0,    0},    "Mode 1A C1 IPC"},
+    {5, {0x6C, 0xC0, 0xF1, 0x1A, 0xC1, 0,    0},    "Mode 1A C1 0xC0"},
+    {5, {0x6C, 0xC0, 0xF1, 0x1A, 0x90, 0,    0},    "Mode 1A 90 0xC0"},
+};
+static constexpr uint8_t READONLY_PROBE_COUNT = sizeof(READONLY_PROBES) / sizeof(READONLY_PROBES[0]);
+static constexpr uint32_t READONLY_PROBE_GAP_MS = 500;
+bool probeActive = false;
+uint8_t probeIdx = 0;
+uint32_t probeNextAt = 0;
 static constexpr uint8_t DTC_TARGET_COUNT = sizeof(DTC_TARGETS) / sizeof(DTC_TARGETS[0]);
 static constexpr uint8_t MAX_DTC_RESULTS = 16;
 DtcPhase dtcPhase = DtcPhase::Idle;
@@ -481,6 +504,17 @@ void handleCommand(String action) {
                 sendLog(label + " TX FAILED error 0x" + String(result, HEX));
             }
         }
+    } else if (action == "probe_readonly") {
+        if (dtcPhase != DtcPhase::Idle || pid00TestPending || probeActive) {
+            sendLog("Read-only probe blocked: another diagnostic is in progress");
+        } else {
+            if (pollPending) pollPending = false;
+            probeActive = true;
+            probeIdx = 0;
+            probeNextAt = 0;
+            sendLog("Read-only Mode/Module probe started (auto-pausing polling, " +
+                    String(READONLY_PROBE_COUNT) + " cmds)");
+        }
     } else if (action == "enable_poll") {
         if (pid00TestPending) {
             sendLog("Polling blocked until PID 00 test finishes");
@@ -809,7 +843,14 @@ void parseMessage(uint8_t *msg, uint8_t size) {
         dtcObdResponseSeen = true;
         sendLog("!!! 收到标准 OBD 故障码响应，数据需要根据报文拼接");
     }
-    // GM Class 2 Mode 19 enhanced DTC response is Mode 59 (may send multiple frames).
+    if (probeActive && msg[1] == 0xF1 && size >= 4 &&
+        (msg[3] == 0x5A || msg[3] == 0x59 || msg[3] == 0x7F)) {
+        sendLog("PROBE RX: " + hexToString(msg, size));
+    }
+    if (probeActive && size >= 4 && msg[1] == 0x6B &&
+        (msg[3] == 0x42 || msg[3] == 0x45 || msg[3] == 0x46)) {
+        sendLog("PROBE OBD RX: " + hexToString(msg, size));
+    }
     if (size >= 8 && msg[1] == 0xF1 && msg[3] == 0x59) {
         dtcEnhancedResponseSeen = true;
         const uint8_t srcAddr = msg[2];
@@ -1055,7 +1096,19 @@ void loop() {
         tech2PausedLogged = false;
         sendLog("Tech2 idle 30s; polling auto-resumed");
     }
-    if (enablePolling && dtcPhase == DtcPhase::Idle && !pid00TestPending &&
+    if (probeActive && (int32_t)(millis() - probeNextAt) >= 0) {
+        if (probeIdx >= READONLY_PROBE_COUNT) {
+            probeActive = false;
+            sendLog("Read-only probe finished; polling auto-resumed");
+        } else {
+            const ProbeCmd& cmd = READONLY_PROBES[probeIdx++];
+            uint8_t buf[7];
+            memcpy(buf, cmd.data, cmd.len);
+            sendJ1850(buf, cmd.len, String("PROBE ") + cmd.label);
+            probeNextAt = millis() + READONLY_PROBE_GAP_MS;
+        }
+    }
+    if (enablePolling && dtcPhase == DtcPhase::Idle && !pid00TestPending && !probeActive &&
         (int32_t)(millis() - diagPauseUntil) >= 0 &&
         (int32_t)(millis() - tech2PauseUntil) >= 0) {
         const uint32_t now = millis();
