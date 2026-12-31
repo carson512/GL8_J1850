@@ -120,31 +120,35 @@ struct DtcTarget { uint8_t addr; const char* name; };
 static const DtcTarget DTC_TARGETS[] = {
     {0x10, "PCM"},
     {0x28, "ABS"},
-    {0x40, "BCM"},
     {0x58, "SDM"},
     {0x60, "IPC"},
     {0xC0, "NODE_C0"},
 };
 struct ProbeCmd { uint8_t len; uint8_t data[7]; const char* label; };
 static const ProbeCmd READONLY_PROBES[] = {
-    {6, {0x68, 0x6A, 0xF1, 0x02, 0x00, 0x00, 0},    "OBD Mode 02 FreezeFrame"},
-    {6, {0x68, 0x6A, 0xF1, 0x05, 0x01, 0x00, 0},    "OBD Mode 05 O2Mon"},
-    {5, {0x68, 0x6A, 0xF1, 0x06, 0x00, 0,    0},    "OBD Mode 06 OnBoard"},
-    {7, {0x6C, 0x80, 0xF1, 0x19, 0xC2, 0xFF, 0x00}, "Mode 19 0x80"},
-    {7, {0x6C, 0x98, 0xF1, 0x19, 0xC2, 0xFF, 0x00}, "Mode 19 0x98"},
-    {7, {0x6C, 0xA0, 0xF1, 0x19, 0xC2, 0xFF, 0x00}, "Mode 19 0xA0"},
-    {7, {0x6C, 0xC0, 0xF1, 0x19, 0xC2, 0xFF, 0x00}, "Mode 19 0xC0"},
-    {7, {0x6C, 0xF0, 0xF1, 0x19, 0xC2, 0xFF, 0x00}, "Mode 19 0xF0"},
-    {5, {0x6C, 0x10, 0xF1, 0x1A, 0x90, 0,    0},    "Mode 1A 90 PCM"},
-    {5, {0x6C, 0x10, 0xF1, 0x1A, 0xC1, 0,    0},    "Mode 1A C1 PCM"},
-    {5, {0x6C, 0x28, 0xF1, 0x1A, 0xC1, 0,    0},    "Mode 1A C1 ABS"},
-    {5, {0x6C, 0x60, 0xF1, 0x1A, 0xC1, 0,    0},    "Mode 1A C1 IPC"},
-    {5, {0x6C, 0xC0, 0xF1, 0x1A, 0xC1, 0,    0},    "Mode 1A C1 0xC0"},
-    {5, {0x6C, 0xC0, 0xF1, 0x1A, 0x90, 0,    0},    "Mode 1A 90 0xC0"},
+    {5, {0x6C, 0x10, 0xF1, 0x3C, 0x01, 0, 0}, "Mode 3C 01 PCM"},
+    {5, {0x6C, 0x10, 0xF1, 0x3C, 0x02, 0, 0}, "Mode 3C 02 PCM"},
+    {5, {0x6C, 0x28, 0xF1, 0x3C, 0x01, 0, 0}, "Mode 3C 01 ABS"},
+    {5, {0x6C, 0x58, 0xF1, 0x3C, 0x01, 0, 0}, "Mode 3C 01 SDM"},
+    {5, {0x6C, 0x60, 0xF1, 0x3C, 0x01, 0, 0}, "Mode 3C 01 IPC"},
+    {5, {0x6C, 0xC0, 0xF1, 0x3C, 0x01, 0, 0}, "Mode 3C 01 C0"},
+    {5, {0x6C, 0xC0, 0xF1, 0x3C, 0x02, 0, 0}, "Mode 3C 02 C0"},
 };
 static constexpr uint8_t READONLY_PROBE_COUNT = sizeof(READONLY_PROBES) / sizeof(READONLY_PROBES[0]);
+static const ProbeCmd FREEZE_PROBES[] = {
+    {6, {0x68, 0x6A, 0xF1, 0x02, 0x02, 0x00, 0}, "FF DTC"},
+    {6, {0x68, 0x6A, 0xF1, 0x02, 0x0C, 0x00, 0}, "FF RPM"},
+    {6, {0x68, 0x6A, 0xF1, 0x02, 0x0D, 0x00, 0}, "FF Speed"},
+    {6, {0x68, 0x6A, 0xF1, 0x02, 0x05, 0x00, 0}, "FF Temp"},
+    {6, {0x68, 0x6A, 0xF1, 0x02, 0x0B, 0x00, 0}, "FF MAP"},
+    {6, {0x68, 0x6A, 0xF1, 0x02, 0x06, 0x00, 0}, "FF STFT"},
+    {6, {0x68, 0x6A, 0xF1, 0x02, 0x07, 0x00, 0}, "FF LTFT"},
+    {6, {0x68, 0x6A, 0xF1, 0x02, 0x04, 0x00, 0}, "FF Load"},
+};
+static constexpr uint8_t FREEZE_PROBE_COUNT = sizeof(FREEZE_PROBES) / sizeof(FREEZE_PROBES[0]);
 static constexpr uint32_t READONLY_PROBE_GAP_MS = 500;
 bool probeActive = false;
+bool freezeProbeMode = false;
 uint8_t probeIdx = 0;
 uint32_t probeNextAt = 0;
 static constexpr uint8_t DTC_TARGET_COUNT = sizeof(DTC_TARGETS) / sizeof(DTC_TARGETS[0]);
@@ -504,16 +508,18 @@ void handleCommand(String action) {
                 sendLog(label + " TX FAILED error 0x" + String(result, HEX));
             }
         }
-    } else if (action == "probe_readonly") {
+    } else if (action == "probe_readonly" || action == "read_freeze") {
         if (dtcPhase != DtcPhase::Idle || pid00TestPending || probeActive) {
-            sendLog("Read-only probe blocked: another diagnostic is in progress");
+            sendLog("Probe blocked: another diagnostic is in progress");
         } else {
             if (pollPending) pollPending = false;
             probeActive = true;
+            freezeProbeMode = (action == "read_freeze");
             probeIdx = 0;
             probeNextAt = 0;
-            sendLog("Read-only Mode/Module probe started (auto-pausing polling, " +
-                    String(READONLY_PROBE_COUNT) + " cmds)");
+            sendLog(freezeProbeMode
+                ? "Freeze Frame (Mode 02) read started (auto-pausing polling)"
+                : "Mode 3C module ID probe started (auto-pausing polling)");
         }
     } else if (action == "enable_poll") {
         if (pid00TestPending) {
@@ -844,7 +850,7 @@ void parseMessage(uint8_t *msg, uint8_t size) {
         sendLog("!!! 收到标准 OBD 故障码响应，数据需要根据报文拼接");
     }
     if (probeActive && msg[1] == 0xF1 && size >= 4 &&
-        (msg[3] == 0x5A || msg[3] == 0x59 || msg[3] == 0x7F)) {
+        (msg[3] == 0x5A || msg[3] == 0x59 || msg[3] == 0x7C || msg[3] == 0x7F)) {
         sendLog("PROBE RX: " + hexToString(msg, size));
     }
     if (probeActive && size >= 4 && msg[1] == 0x6B &&
@@ -1097,14 +1103,17 @@ void loop() {
         sendLog("Tech2 idle 30s; polling auto-resumed");
     }
     if (probeActive && (int32_t)(millis() - probeNextAt) >= 0) {
-        if (probeIdx >= READONLY_PROBE_COUNT) {
+        const ProbeCmd* list = freezeProbeMode ? FREEZE_PROBES : READONLY_PROBES;
+        const uint8_t total = freezeProbeMode ? FREEZE_PROBE_COUNT : READONLY_PROBE_COUNT;
+        if (probeIdx >= total) {
             probeActive = false;
-            sendLog("Read-only probe finished; polling auto-resumed");
+            sendLog(freezeProbeMode ? "Freeze Frame read finished; polling auto-resumed"
+                                    : "Mode 3C probe finished; polling auto-resumed");
         } else {
-            const ProbeCmd& cmd = READONLY_PROBES[probeIdx++];
+            const ProbeCmd& cmd = list[probeIdx++];
             uint8_t buf[7];
             memcpy(buf, cmd.data, cmd.len);
-            sendJ1850(buf, cmd.len, String("PROBE ") + cmd.label);
+            sendJ1850(buf, cmd.len, String(cmd.label));
             probeNextAt = millis() + READONLY_PROBE_GAP_MS;
         }
     }
