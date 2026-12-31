@@ -266,7 +266,7 @@ const char index_html[] PROGMEM = R"rawliteral(
         </div>
         <div style="margin-top:12px; background:#181818; border:1px solid #333; border-radius:6px; padding:8px;">
             <div style="display:flex; justify-content:space-between; font-size:12px; color:#aaa; margin-bottom:4px;">
-                <span>燃油修正趋势 (±25%)</span>
+                <span>燃油修正趋势 (±25%) &nbsp;<span id="ltft-peak" style="color:#FFC107;">峰值: --</span></span>
                 <span><span style="color:#4fc3f7;">■ STFT</span> &nbsp; <span style="color:#FFC107;">■ LTFT</span></span>
             </div>
             <canvas id="trim-chart" width="340" height="90" style="width:100%; height:90px; display:block;"></canvas>
@@ -452,9 +452,18 @@ const char index_html[] PROGMEM = R"rawliteral(
         }
         
         var trimHistory = [];
+        var ltftPeak = 0;
         function pushTrimPoint(stft, ltft) {
             if (!isFinite(stft)) stft = 0;
             if (!isFinite(ltft)) ltft = 0;
+            if (Math.abs(ltft) > Math.abs(ltftPeak)) {
+                ltftPeak = ltft;
+                var pk = document.getElementById('ltft-peak');
+                if (pk) {
+                    pk.innerText = '峰值: ' + (ltftPeak >= 0 ? '+' : '') + ltftPeak.toFixed(1) + '%' + (Math.abs(ltftPeak) >= 20 ? ' ⚠️' : '');
+                    pk.style.color = Math.abs(ltftPeak) >= 20 ? '#ff5252' : '#FFC107';
+                }
+            }
             trimHistory.push([stft, ltft]);
             if (trimHistory.length > 60) trimHistory.shift();
             var canvas = document.getElementById('trim-chart');
