@@ -293,6 +293,7 @@ const char index_html[] PROGMEM = R"rawliteral(
             <button onclick="sendCommand('test_pid00')" style="background: #008CBA; border-color: #008CBA;">单次 PID 00 通信测试</button>
             <button onclick="sendCommand('test_pid20')" style="background: #008CBA; border-color: #008CBA;">单次 PID 20 支持探测</button>
             <button onclick="sendCommand('probe_readonly')" style="background: #008CBA; border-color: #008CBA;">Mode 3C 模块号探测</button>
+            <button onclick="sendCommand('probe_mode22')" style="background: #008CBA; border-color: #008CBA;">Mode 22 增强PID探测</button>
             <button onclick="sendCommand('read_freeze')" style="background: #008CBA; border-color: #008CBA;">读取冻结帧(Mode 02)</button>
             <button onclick="sendCommand('read_dtc')" style="background: #008CBA; border-color: #008CBA;">读取全车故障码</button>
             <button disabled title="读取链路验证成功后再启用" style="background:#555; border-color:#666; cursor:not-allowed;">清除故障码（暂禁用）</button>

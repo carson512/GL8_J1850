@@ -146,9 +146,19 @@ static const ProbeCmd FREEZE_PROBES[] = {
     {6, {0x68, 0x6A, 0xF1, 0x02, 0x04, 0x00, 0}, "FF Load"},
 };
 static constexpr uint8_t FREEZE_PROBE_COUNT = sizeof(FREEZE_PROBES) / sizeof(FREEZE_PROBES[0]);
+static const ProbeCmd MODE22_PROBES[] = {
+    {6, {0x6C, 0x10, 0xF1, 0x22, 0x19, 0x40, 0}, "M22 1940 ATF Temp"},
+    {6, {0x6C, 0x10, 0xF1, 0x22, 0x11, 0x04, 0}, "M22 1104 FuelTrimCell"},
+    {6, {0x6C, 0x10, 0xF1, 0x22, 0x11, 0xA6, 0}, "M22 11A6 KnockRetard"},
+    {6, {0x6C, 0x10, 0xF1, 0x22, 0x11, 0x87, 0}, "M22 1187 KnockAlt"},
+    {6, {0x6C, 0x10, 0xF1, 0x22, 0x12, 0x5A, 0}, "M22 125A InjPW B1"},
+    {6, {0x6C, 0x10, 0xF1, 0x22, 0x12, 0x5B, 0}, "M22 125B InjPW B2"},
+    {6, {0x6C, 0x10, 0xF1, 0x22, 0x11, 0x43, 0}, "M22 1143 ExtParam"},
+};
+static constexpr uint8_t MODE22_PROBE_COUNT = sizeof(MODE22_PROBES) / sizeof(MODE22_PROBES[0]);
 static constexpr uint32_t READONLY_PROBE_GAP_MS = 500;
 bool probeActive = false;
-bool freezeProbeMode = false;
+uint8_t probeMode = 0; // 0=Mode3C, 1=FreezeFrame, 2=Mode22
 uint8_t probeIdx = 0;
 uint32_t probeNextAt = 0;
 static constexpr uint8_t DTC_TARGET_COUNT = sizeof(DTC_TARGETS) / sizeof(DTC_TARGETS[0]);
@@ -508,18 +518,20 @@ void handleCommand(String action) {
                 sendLog(label + " TX FAILED error 0x" + String(result, HEX));
             }
         }
-    } else if (action == "probe_readonly" || action == "read_freeze") {
+    } else if (action == "probe_readonly" || action == "read_freeze" || action == "probe_mode22") {
         if (dtcPhase != DtcPhase::Idle || pid00TestPending || probeActive) {
             sendLog("Probe blocked: another diagnostic is in progress");
         } else {
             if (pollPending) pollPending = false;
             probeActive = true;
-            freezeProbeMode = (action == "read_freeze");
+            if (action == "read_freeze") probeMode = 1;
+            else if (action == "probe_mode22") probeMode = 2;
+            else probeMode = 0;
             probeIdx = 0;
             probeNextAt = 0;
-            sendLog(freezeProbeMode
-                ? "Freeze Frame (Mode 02) read started (auto-pausing polling)"
-                : "Mode 3C module ID probe started (auto-pausing polling)");
+            if (probeMode == 1) sendLog("Freeze Frame (Mode 02) read started (auto-pausing polling)");
+            else if (probeMode == 2) sendLog("GM Mode 22 enhanced PID probe started (auto-pausing polling)");
+            else sendLog("Mode 3C module ID probe started (auto-pausing polling)");
         }
     } else if (action == "enable_poll") {
         if (pid00TestPending) {
@@ -850,7 +862,7 @@ void parseMessage(uint8_t *msg, uint8_t size) {
         sendLog("!!! 收到标准 OBD 故障码响应，数据需要根据报文拼接");
     }
     if (probeActive && msg[1] == 0xF1 && size >= 4 &&
-        (msg[3] == 0x5A || msg[3] == 0x59 || msg[3] == 0x7C || msg[3] == 0x7F)) {
+        (msg[3] == 0x5A || msg[3] == 0x59 || msg[3] == 0x62 || msg[3] == 0x7C || msg[3] == 0x7F)) {
         sendLog("PROBE RX: " + hexToString(msg, size));
     }
     if (probeActive && size >= 4 && msg[1] == 0x6B &&
@@ -1103,12 +1115,15 @@ void loop() {
         sendLog("Tech2 idle 30s; polling auto-resumed");
     }
     if (probeActive && (int32_t)(millis() - probeNextAt) >= 0) {
-        const ProbeCmd* list = freezeProbeMode ? FREEZE_PROBES : READONLY_PROBES;
-        const uint8_t total = freezeProbeMode ? FREEZE_PROBE_COUNT : READONLY_PROBE_COUNT;
+        const ProbeCmd* list = (probeMode == 1) ? FREEZE_PROBES :
+                               (probeMode == 2) ? MODE22_PROBES : READONLY_PROBES;
+        const uint8_t total = (probeMode == 1) ? FREEZE_PROBE_COUNT :
+                              (probeMode == 2) ? MODE22_PROBE_COUNT : READONLY_PROBE_COUNT;
         if (probeIdx >= total) {
             probeActive = false;
-            sendLog(freezeProbeMode ? "Freeze Frame read finished; polling auto-resumed"
-                                    : "Mode 3C probe finished; polling auto-resumed");
+            sendLog(probeMode == 1 ? "Freeze Frame read finished; polling auto-resumed" :
+                    probeMode == 2 ? "Mode 22 probe finished; polling auto-resumed" :
+                                     "Mode 3C probe finished; polling auto-resumed");
         } else {
             const ProbeCmd& cmd = list[probeIdx++];
             uint8_t buf[7];
